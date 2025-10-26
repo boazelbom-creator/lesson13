@@ -6,6 +6,7 @@ anthropic>=0.39.0
 
 # Google Cloud BigQuery
 google-cloud-bigquery>=3.25.0
+db-dtypes>=1.2.0
 
 # Data Processing
 pandas>=2.2.0

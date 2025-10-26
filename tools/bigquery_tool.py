@@ -44,14 +44,16 @@ def execute_bigquery_query(
         # Initialize BigQuery client
         client = bigquery.Client()
 
+        # Determine if we need to JOIN with stations table
+        need_join = country or state or station_id
+
         # Build SELECT clause
-        select_fields = ["date"]
+        if need_join:
+            select_fields = ["w.date", "w.stn", "s.name", "s.country", "s.state"]
+        else:
+            select_fields = ["date"]
 
-        # Add location fields
-        if country or state or station_id:
-            select_fields.extend(["station_id", "name", "country", "state"])
-
-        # Add requested metrics
+        # Add requested metrics with table prefix if joining
         for metric in metrics:
             if metric.lower() not in ['temp', 'max', 'min', 'prcp', 'wdsp', 'dewp', 'slp', 'sndp']:
                 return {
@@ -59,52 +61,85 @@ def execute_bigquery_query(
                     "message": f"Invalid metric: {metric}. Valid metrics: temp, max, min, prcp, wdsp, dewp, slp, sndp",
                     "file_path": None
                 }
-            select_fields.append(metric.lower())
+            if need_join:
+                select_fields.append(f"w.{metric.lower()}")
+            else:
+                select_fields.append(metric.lower())
 
         # Build WHERE clause
-        where_conditions = [f"date >= '{start_date}'", f"date <= '{end_date}'"]
+        where_conditions = []
 
-        if country:
-            where_conditions.append(f"country = '{country.upper()}'")
+        if need_join:
+            where_conditions.extend([f"w.date >= '{start_date}'", f"w.date <= '{end_date}'"])
 
-        if state:
-            where_conditions.append(f"state = '{state.upper()}'")
+            if country:
+                where_conditions.append(f"s.country = '{country.upper()}'")
 
-        if station_id:
-            where_conditions.append(f"station_id = '{station_id}'")
+            if state:
+                where_conditions.append(f"s.state = '{state.upper()}'")
+
+            if station_id:
+                where_conditions.append(f"w.stn = '{station_id}'")
+        else:
+            where_conditions.extend([f"date >= '{start_date}'", f"date <= '{end_date}'"])
 
         # Build aggregation clause
         group_by_clause = ""
         if aggregation.lower() in ["weekly", "monthly"]:
             if aggregation.lower() == "weekly":
-                select_fields[0] = "DATE_TRUNC(date, WEEK) as date"
+                if need_join:
+                    select_fields[0] = "DATE_TRUNC(w.date, WEEK) as date"
+                else:
+                    select_fields[0] = "DATE_TRUNC(date, WEEK) as date"
             elif aggregation.lower() == "monthly":
-                select_fields[0] = "DATE_TRUNC(date, MONTH) as date"
+                if need_join:
+                    select_fields[0] = "DATE_TRUNC(w.date, MONTH) as date"
+                else:
+                    select_fields[0] = "DATE_TRUNC(date, MONTH) as date"
 
             # Average numeric metrics
             for i, field in enumerate(select_fields):
-                if field in ['temp', 'max', 'min', 'prcp', 'wdsp', 'dewp', 'slp', 'sndp']:
-                    select_fields[i] = f"AVG({field}) as {field}"
+                base_field = field.split('.')[-1] if '.' in field else field
+                if base_field in ['temp', 'max', 'min', 'prcp', 'wdsp', 'dewp', 'slp', 'sndp']:
+                    select_fields[i] = f"AVG({field}) as {base_field}"
 
             # Group by clause
             group_by_fields = ["date"]
-            if "country" in select_fields:
-                group_by_fields.extend(["country", "state", "station_id", "name"])
+            if need_join:
+                group_by_fields.extend(["w.stn", "s.name", "s.country", "s.state"])
             group_by_clause = f"\nGROUP BY {', '.join(group_by_fields)}"
 
         # Build final query
-        query = f"""
-        SELECT
-            {', '.join(select_fields)}
-        FROM
-            `{Config.get_bigquery_table_path()}`
-        WHERE
-            {' AND '.join(where_conditions)}
-        {group_by_clause}
-        ORDER BY
-            date
-        LIMIT {Config.MAX_QUERY_ROWS}
-        """
+        if need_join:
+            query = f"""
+            SELECT
+                {', '.join(select_fields)}
+            FROM
+                `{Config.get_bigquery_table_path()}` w
+            JOIN
+                `bigquery-public-data.noaa_gsod.stations` s
+            ON
+                w.stn = s.usaf AND w.wban = s.wban
+            WHERE
+                {' AND '.join(where_conditions)}
+            {group_by_clause}
+            ORDER BY
+                {"w.date" if not group_by_clause else "date"}
+            LIMIT {Config.MAX_QUERY_ROWS}
+            """
+        else:
+            query = f"""
+            SELECT
+                {', '.join(select_fields)}
+            FROM
+                `{Config.get_bigquery_table_path()}`
+            WHERE
+                {' AND '.join(where_conditions)}
+            {group_by_clause}
+            ORDER BY
+                date
+            LIMIT {Config.MAX_QUERY_ROWS}
+            """
 
         print(f"Executing query:\n{query}\n")
 
