@@ -10,12 +10,12 @@
 credentials/
 service-account-*.json
 
-# Generated output files
-outputs/
-*.csv
-*.png
-*.jpg
-*.jpeg
+# Generated output files (outputs directory is now tracked)
+# outputs/
+# *.csv
+# *.png
+# *.jpg
+# *.jpeg
 
 # Python
 __pycache__/
